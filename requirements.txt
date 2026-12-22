@@ -8,6 +8,7 @@ scikit-learn>=1.4.0
 
 # Database & state
 databricks-sql-connector>=3.0.0
+psycopg[binary]>=3.2
 redis>=5.0.0
 
 # Configuration & validation

@@ -3,6 +3,7 @@
 Supported backends (STATE_BACKEND env var):
   - ``databricks``  — durable; reads/writes to the auditing.workflow_state Delta table.
                       Required for production.
+  - ``postgres``    — durable; reads/writes to auditing.workflow_state on local ergonosis.
   - ``redis``       — durable in-memory; falls back to in-memory if unavailable.
   - ``memory``      — ephemeral; only permitted outside production.
 """
@@ -28,7 +29,7 @@ except ImportError:
 _in_memory_state = {}
 
 # Determine state backend
-STATE_BACKEND = os.getenv("STATE_BACKEND", "redis")  # "databricks", "redis", or "memory"
+STATE_BACKEND = os.getenv("STATE_BACKEND", "redis")  # "databricks", "postgres", "redis", or "memory"
 
 # Production safety guard — memory backend must never be used in production.
 if os.getenv("ENVIRONMENT") == "production" and STATE_BACKEND == "memory":
@@ -59,8 +60,14 @@ elif STATE_BACKEND == "redis" and not REDIS_AVAILABLE:
     logger.warning("Redis backend requested but redis module not installed, using in-memory")
 elif STATE_BACKEND == "databricks":
     logger.info("Using Databricks state backend")
+elif STATE_BACKEND == "postgres":
+    logger.info("Using Postgres state backend")
 else:
     logger.info(f"Using in-memory state backend ({STATE_BACKEND} mode)")
+
+
+def _current_backend() -> str:
+    return os.getenv("STATE_BACKEND", STATE_BACKEND)
 
 
 def _persist_state_to_databricks(audit_run_id: str, state: Dict[str, Any]) -> None:
@@ -76,6 +83,11 @@ def _persist_state_to_databricks(audit_run_id: str, state: Dict[str, Any]) -> No
         )
 
 
+def _persist_state_to_postgres(audit_run_id: str, state: Dict[str, Any]) -> None:
+    from src.db.postgres_writer import write_workflow_state
+    write_workflow_state(audit_run_id, state)
+
+
 def save_workflow_state(audit_run_id: str, state: Dict[str, Any]) -> None:
     """Save workflow state to the configured backend.
 
@@ -86,14 +98,21 @@ def save_workflow_state(audit_run_id: str, state: Dict[str, Any]) -> None:
     Raises:
         StateManagerError: If save fails
     """
+    backend = _current_backend()
+
     # Databricks backend (production primary)
-    if STATE_BACKEND == "databricks":
+    if backend == "databricks":
         _persist_state_to_databricks(audit_run_id, state)
         logger.info("Saved workflow state (Databricks)", audit_run_id=audit_run_id)
         return
 
+    if backend == "postgres":
+        _persist_state_to_postgres(audit_run_id, state)
+        logger.info("Saved workflow state (Postgres)", audit_run_id=audit_run_id)
+        return
+
     # In-memory backend (dev/demo only)
-    if STATE_BACKEND == "memory":
+    if backend == "memory":
         _in_memory_state[audit_run_id] = state
         logger.info("Saved workflow state (in-memory)", audit_run_id=audit_run_id)
         return
@@ -122,8 +141,10 @@ def restore_workflow_state(audit_run_id: str) -> Dict[str, Any]:
     Returns:
         State dictionary, or empty dict if not found
     """
+    backend = _current_backend()
+
     # Databricks backend (production primary)
-    if STATE_BACKEND == "databricks":
+    if backend == "databricks":
         try:
             from src.db.databricks_writer import read_workflow_state as _db_read
             state = _db_read(audit_run_id) or {}
@@ -136,8 +157,21 @@ def restore_workflow_state(audit_run_id: str) -> Dict[str, Any]:
             logger.error(f"Failed to restore workflow state from Databricks: {e}")
             return {}
 
+    if backend == "postgres":
+        try:
+            from src.db.postgres_writer import read_workflow_state as _pg_read
+            state = _pg_read(audit_run_id) or {}
+            if state:
+                logger.info("Restored workflow state (Postgres)", audit_run_id=audit_run_id)
+            else:
+                logger.warning(f"No saved state found for {audit_run_id} (Postgres)")
+            return state
+        except Exception as e:
+            logger.error(f"Failed to restore workflow state from Postgres: {e}")
+            return {}
+
     # In-memory backend
-    if STATE_BACKEND == "memory":
+    if backend == "memory":
         state = _in_memory_state.get(audit_run_id, {})
         if state:
             logger.info("Restored workflow state (in-memory)", audit_run_id=audit_run_id)

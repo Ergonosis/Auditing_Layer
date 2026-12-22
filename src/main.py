@@ -27,6 +27,8 @@ def main():
     logger.info("=" * 60)
 
     try:
+        from src.db.backend import is_demo_mode, uses_postgres
+
         # Validate required env vars in production
         if os.getenv("ENVIRONMENT") == "production":
             REQUIRED = ["ANTHROPIC_API_KEY", "DATABRICKS_HOST", "DATABRICKS_TOKEN",
@@ -34,6 +36,19 @@ def main():
             missing = [v for v in REQUIRED if not os.getenv(v)]
             if missing:
                 logger.error(f"Missing required production env vars: {missing}")
+                raise RuntimeError(f"Missing env vars: {missing}")
+        elif uses_postgres() and not is_demo_mode():
+            REQUIRED = [
+                "ANTHROPIC_API_KEY",
+                "AUDITING_DATABASE_URL",
+                "AUDITING_ORGANIZATION_ID",
+                "UNIFICATION_DATABASE_URL",
+                "UNIFICATION_ORGANIZATION_ID",
+                "UNIFICATION_USER_EMAIL",
+            ]
+            missing = [v for v in REQUIRED if not os.getenv(v)]
+            if missing:
+                logger.error(f"Missing required local Postgres env vars: {missing}")
                 raise RuntimeError(f"Missing env vars: {missing}")
 
         # Create orchestrator

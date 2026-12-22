@@ -54,6 +54,11 @@ def _set_test_env(monkeypatch):
     monkeypatch.setenv("UNIFICATION_USER_EMAIL", TEST_USER_EMAIL)
     monkeypatch.delenv("UNIFICATION_SECURE_STORAGE_REQUIRED", raising=False)
     monkeypatch.delenv("ENVIRONMENT", raising=False)
+    # Keep unit tests off the local Postgres path unless a test opts in.
+    if os.getenv("AUDITING_POSTGRES_TEST") != "1":
+        monkeypatch.delenv("AUDITING_DATABASE_URL", raising=False)
+        monkeypatch.delenv("UNIFICATION_DATABASE_URL", raising=False)
+        monkeypatch.setenv("STATE_BACKEND", "memory")
     # Set a dummy ANTHROPIC_API_KEY so agent modules can import without error
     if not os.getenv("ANTHROPIC_API_KEY"):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy-key-for-unit-tests")

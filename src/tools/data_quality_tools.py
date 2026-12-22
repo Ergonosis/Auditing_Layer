@@ -3,7 +3,6 @@
 from crewai.tools import tool
 import pandas as pd
 from typing import Dict, Any, List
-from src.tools.databricks_client import query_gold_tables
 from src.utils.config_loader import load_config, get_domain_config
 from src.utils.logging import get_logger
 from src.utils.sql_utils import validate_identifier
@@ -28,8 +27,9 @@ def _get_transactions_df(transactions_json: str = "[]") -> pd.DataFrame:
                 return pd.DataFrame(records)
         except Exception as exc:
             logger.warning("Failed to parse transactions_json; falling back to Databricks", error=str(exc))
-    logger.info("Cache not populated — querying Databricks")
-    return query_gold_tables("SELECT * FROM ergonosis.unification.transactions")
+    logger.info("Cache not populated — loading transactions from the configured store")
+    from src.db.postgres_reader import load_transactions_fallback
+    return load_transactions_fallback()
 
 
 @tool("check_data_completeness")
@@ -139,7 +139,7 @@ def validate_schema_conformity(transactions_json: str = "[]", expected_schema_js
             type_map = {
                 'float': ['float64', 'float32'],
                 'int': ['int64', 'int32'],
-                'str': ['object'],
+                'str': ['object', 'str', 'string'],
                 'datetime': ['datetime64[ns]', 'datetime64']
             }
 

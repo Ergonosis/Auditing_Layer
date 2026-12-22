@@ -48,49 +48,81 @@ class AuditOrchestrator:
 
         try:
             from src.tools.databricks_client import get_shared_production_connection, close_shared_connection
-
-            # Step 1: Check unification store freshness via Gold tables
-            from src.db.gold_table_reader import GoldTableReader
+            import os
             import pandas as pd
             from datetime import timedelta, timezone
 
-            gold_reader = GoldTableReader(connection=get_shared_production_connection())
-            last_run_ts = gold_reader.get_last_unification_run_timestamp()
+            from src.db.backend import is_demo_mode, uses_postgres
 
-            if last_run_ts is None:
-                logger.warning("No completed unification run found — skipping audit")
-                return {"audit_run_id": self.audit_run_id, "status": "skipped",
-                        "transaction_count": 0, "flags_created": 0}
+            demo_mode = is_demo_mode()
 
-            run_age = datetime.now(timezone.utc) - last_run_ts
-            if run_age > timedelta(hours=24):
-                logger.warning("Unification store is stale (>24h) — skipping audit",
-                               age_hours=run_age.total_seconds() / 3600)
-                return {"audit_run_id": self.audit_run_id, "status": "skipped",
-                        "transaction_count": 0, "flags_created": 0}
+            if demo_mode:
+                # Demo/test: load RIA CSVs instead of Databricks Gold tables
+                from src.demo.csv_data_loader import DemoDataLoader
 
-            # Step 2: Load full transaction population from Gold tables
-            transactions = gold_reader.get_transactions()
-            logger.info(f"Processing {len(transactions)} transactions")
+                limit = None
+                if os.getenv("DEMO_TRANSACTION_LIMIT"):
+                    limit = int(os.getenv("DEMO_TRANSACTION_LIMIT"))
+                loader = DemoDataLoader()
+                transactions = loader.get_transactions_for_audit(limit=limit)
+                # Let reconciliation agent / direct analysis find orphans;
+                # do not mark every CSV row as unmatched up front.
+                transactions["reconciliation_matched"] = True
+                self._gold_unmatched_ids = set()
+                logger.info(f"Demo mode: loaded {len(transactions)} transactions from CSV")
+            else:
+                # Step 1: Check unification store freshness
+                if uses_postgres():
+                    from src.db.postgres_reader import PostgresUnificationReader
+                    gold_reader = PostgresUnificationReader()
+                else:
+                    from src.db.gold_table_reader import GoldTableReader
+                    gold_reader = GoldTableReader(connection=get_shared_production_connection())
+                last_run_ts = gold_reader.get_last_unification_run_timestamp()
+
+                if last_run_ts is None:
+                    logger.warning("No completed unification run found — skipping audit")
+                    return {"audit_run_id": self.audit_run_id, "status": "skipped",
+                            "transaction_count": 0, "flags_created": 0}
+
+                run_age = datetime.now(timezone.utc) - last_run_ts
+                if run_age > timedelta(hours=24):
+                    logger.warning("Unification store is stale (>24h) — skipping audit",
+                                   age_hours=run_age.total_seconds() / 3600)
+                    return {"audit_run_id": self.audit_run_id, "status": "skipped",
+                            "transaction_count": 0, "flags_created": 0}
+
+                # Step 2: Load full transaction population from Gold tables
+                transactions = gold_reader.get_transactions()
+                logger.info(f"Processing {len(transactions)} transactions")
+
+                if transactions.empty:
+                    logger.info("No transactions in unification store")
+                    return {
+                        'audit_run_id': self.audit_run_id,
+                        'status': 'completed',
+                        'transaction_count': 0,
+                        'flags_created': 0
+                    }
+
+                # Step 3: Enrich with match status (reconciliation signal for downstream scoring)
+                matched_ids = gold_reader.get_linked_transaction_ids()
+                unmatched_ids = gold_reader.get_unmatched_transaction_ids()
+                transactions['reconciliation_matched'] = transactions['txn_id'].isin(matched_ids)
+                self._gold_unmatched_ids = unmatched_ids
+                logger.info(
+                    f"{len(matched_ids)} matched, {len(unmatched_ids)} unmatched "
+                    f"out of {len(transactions)} total"
+                )
 
             if transactions.empty:
-                logger.info("No transactions in unification store")
+                logger.info("No transactions to audit")
                 return {
                     'audit_run_id': self.audit_run_id,
                     'status': 'completed',
                     'transaction_count': 0,
                     'flags_created': 0
                 }
-
-            # Step 3: Enrich with match status (reconciliation signal for downstream scoring)
-            matched_ids = gold_reader.get_linked_transaction_ids()
-            unmatched_ids = gold_reader.get_unmatched_transaction_ids()
-            transactions['reconciliation_matched'] = transactions['txn_id'].isin(matched_ids)
-            self._gold_unmatched_ids = unmatched_ids
-            logger.info(
-                f"{len(matched_ids)} matched, {len(unmatched_ids)} unmatched "
-                f"out of {len(transactions)} total"
-            )
 
             # Step 3: Save initial state (4-agent pipeline)
             save_workflow_state(self.audit_run_id, {
@@ -218,25 +250,47 @@ class AuditOrchestrator:
 
             # Parse the crew output - it's the final agent's output as a JSON string
             import json
-            if hasattr(crew_output, 'raw'):
-                raw = crew_output.raw
-                if isinstance(raw, str):
-                    # Strip markdown code fences that LLMs sometimes wrap JSON in
-                    raw = raw.strip()
-                    if raw.startswith("```"):
-                        raw = raw.split("\n", 1)[-1]  # drop ```json or ``` line
-                        raw = raw.rsplit("```", 1)[0]  # drop trailing ```
-                    results = json.loads(raw)
-                else:
-                    results = raw
-            elif hasattr(crew_output, 'json_dict'):
+            import re
+
+            def _extract_json(text: str):
+                """Parse JSON from LLM output that may include markdown wrappers/prose."""
+                if not text or not str(text).strip():
+                    return None
+                candidate = str(text).strip()
+                # Direct parse
+                try:
+                    return json.loads(candidate)
+                except Exception:
+                    pass
+                # Fenced ```json ... ``` block
+                fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", candidate, re.DOTALL)
+                if fence:
+                    try:
+                        return json.loads(fence.group(1))
+                    except Exception:
+                        pass
+                # First top-level object in the text
+                start = candidate.find("{")
+                end = candidate.rfind("}")
+                if start != -1 and end > start:
+                    try:
+                        return json.loads(candidate[start : end + 1])
+                    except Exception:
+                        pass
+                return None
+
+            results = None
+            if hasattr(crew_output, "json_dict") and crew_output.json_dict:
                 results = crew_output.json_dict
-            else:
-                # Fallback - return empty results structure (simplified for 4-agent pipeline)
-                results = {
-                    'data_quality': {},
-                    'reconciliation': {}
-                }
+            elif hasattr(crew_output, "raw"):
+                results = _extract_json(crew_output.raw)
+
+            if not isinstance(results, dict):
+                logger.warning(
+                    "Could not parse parallel agent JSON — using empty results",
+                    raw_preview=str(getattr(crew_output, "raw", ""))[:300],
+                )
+                results = {"data_quality": {}, "reconciliation": {}}
 
             logger.debug(f"parsed results keys: {list(results.keys()) if isinstance(results, dict) else 'NOT A DICT'}")
             logger.debug(f"parsed results: {str(results)[:1000]}")
@@ -511,8 +565,8 @@ class AuditOrchestrator:
                 created_flags.append(flag_data)
                 logger.info(f"Created flag {flag_id} for txn {txn_id} (severity: {severity})")
 
-                # Persist to Databricks in production
-                from src.db.databricks_writer import write_flag as _write_flag
+                # Persist to Postgres locally or Databricks in production
+                from src.db.audit_store import write_flag as _write_flag
                 _write_flag({
                     'flag_id': flag_id,
                     'transaction_id': txn_id,

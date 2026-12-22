@@ -31,8 +31,21 @@ load_dotenv(dotenv_path=env_path)
 os.environ["DEMO_MODE"] = "true"
 os.environ["ENVIRONMENT"] = "demo"
 os.environ["STATE_BACKEND"] = "memory"
+os.environ["TEST_MODE"] = "true"
 os.environ["LOG_LEVEL"] = "INFO"
+# Avoid interactive CrewAI prompts hanging the demo on Windows
+os.environ.setdefault("CREWAI_TRACING_ENABLED", "false")
+os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 os.environ.setdefault("UNIFICATION_USER_EMAIL", "test@ergonosis.com")
+os.environ.setdefault(
+    "UNIFICATION_SRC_PATH",
+    str(project_root / "ergonosis_unification_src" / "src"),
+)
+os.environ.setdefault(
+    "UNIFICATION_DB_PATH",
+    str(project_root / "ergonosis_unification_src" / ".local_store" / "unification.db"),
+)
 
 from src.demo.csv_data_loader import DemoDataLoader
 from src.orchestrator.orchestrator_agent import AuditOrchestrator

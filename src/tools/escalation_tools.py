@@ -338,8 +338,8 @@ def create_audit_flag(transaction_id: str, audit_run_id: str, severity: str, exp
 
     logger.info(f"Flag created", **flag_data)
 
-    # Persist to Databricks in production
-    from src.db.databricks_writer import write_flag
+    # Persist to Postgres locally or Databricks in production
+    from src.db.audit_store import write_flag
     write_flag(flag_data)
 
     # Collect flag in test mode for benchmarking

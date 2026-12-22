@@ -29,8 +29,9 @@ def _get_transactions_df(transactions_json: str = "[]") -> pd.DataFrame:
                 return pd.DataFrame(records)
         except Exception as exc:
             logger.warning(f"Failed to parse transactions_json; falling back to Databricks: {exc}")
-    logger.info("Cache not populated — querying Databricks")
-    return query_gold_tables("SELECT * FROM ergonosis.unification.transactions")
+    logger.info("Cache not populated — loading transactions from the configured store")
+    from src.db.postgres_reader import load_transactions_fallback
+    return load_transactions_fallback()
 
 
 @tool("cross_source_matcher")
@@ -272,12 +273,26 @@ def receipt_transaction_matcher(receipt_data_json: str = "{}", transactions_tabl
         safe_ed = sanitize_sql_value(str(end_date.date()))
         safe_amount = validate_numeric(amount)
 
-        df = query_gold_tables(f"""
-            SELECT txn_id, vendor, amount, date
-            FROM {safe_table}
-            WHERE date BETWEEN '{safe_sd}' AND '{safe_ed}'
-              AND amount BETWEEN {safe_amount * 0.95} AND {safe_amount * 1.05}
-        """)
+        from src.db.backend import uses_postgres
+        if uses_postgres():
+            from src.db.postgres_reader import load_transactions_fallback
+            df = load_transactions_fallback()
+            if not df.empty:
+                df = df.copy()
+                df["date"] = pd.to_datetime(df["date"])
+                df = df[
+                    (df["date"] >= pd.to_datetime(safe_sd))
+                    & (df["date"] <= pd.to_datetime(safe_ed))
+                    & (df["amount"] >= safe_amount * 0.95)
+                    & (df["amount"] <= safe_amount * 1.05)
+                ]
+        else:
+            df = query_gold_tables(f"""
+                SELECT txn_id, vendor, amount, date
+                FROM {safe_table}
+                WHERE date BETWEEN '{safe_sd}' AND '{safe_ed}'
+                  AND amount BETWEEN {safe_amount * 0.95} AND {safe_amount * 1.05}
+            """)
 
         if df.empty:
             logger.warning("No matching transactions found for receipt")
