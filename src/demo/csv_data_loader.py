@@ -124,7 +124,13 @@ class DemoDataLoader:
 
         # Apply limit
         if limit:
-            df = df.head(limit)
+            # Orphan fixtures append phantom expenses at the end of the CSV.
+            # Prefer the tail so --limit still exercises the planted corruption.
+            data_dir_name = self.data_dir.name.lower()
+            if "orphan" in data_dir_name:
+                df = df.tail(limit)
+            else:
+                df = df.head(limit)
 
         # Transform to expected schema
         df = df.rename(columns={

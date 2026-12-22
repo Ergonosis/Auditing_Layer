@@ -35,21 +35,42 @@ def analyze_false_positives():
     logger.info("=" * 60)
 
     try:
-        # Query false positives
-        false_positives = query_gold_tables("""
-            SELECT flag_id, txn_id, severity_level, vendor_id, amount,
-                   explanation, human_decision
-            FROM flags
-            WHERE reviewed = true
-              AND human_decision = 'false_positive'
-              AND created_at > CURRENT_DATE - INTERVAL 7 DAYS
-        """)
+        from src.db.backend import uses_postgres
 
-        all_flags = query_gold_tables("""
-            SELECT flag_id, vendor_id, explanation
-            FROM flags
-            WHERE created_at > CURRENT_DATE - INTERVAL 7 DAYS
-        """)
+        if uses_postgres():
+            from src.db.postgres_writer import AuditPostgresWriter
+            writer = AuditPostgresWriter()
+            recent = writer.list_recent_flags(days=7)
+            if recent.empty:
+                false_positives = recent
+                all_flags = recent
+            else:
+                reviewed = recent["reviewed"].fillna(False).astype(bool) if "reviewed" in recent.columns else False
+                decision = recent["human_decision"] if "human_decision" in recent.columns else None
+                false_positives = recent[reviewed & (decision == "false_positive")] if decision is not None else recent.iloc[0:0]
+                all_flags = recent
+                if "vendor_id" not in false_positives.columns:
+                    false_positives = false_positives.copy()
+                    false_positives["vendor_id"] = false_positives.get("transaction_id")
+                if "vendor_id" not in all_flags.columns:
+                    all_flags = all_flags.copy()
+                    all_flags["vendor_id"] = all_flags.get("transaction_id")
+        else:
+            # Query false positives
+            false_positives = query_gold_tables("""
+                SELECT flag_id, txn_id, severity_level, vendor_id, amount,
+                       explanation, human_decision
+                FROM flags
+                WHERE reviewed = true
+                  AND human_decision = 'false_positive'
+                  AND created_at > CURRENT_DATE - INTERVAL 7 DAYS
+            """)
+
+            all_flags = query_gold_tables("""
+                SELECT flag_id, vendor_id, explanation
+                FROM flags
+                WHERE created_at > CURRENT_DATE - INTERVAL 7 DAYS
+            """)
 
         logger.info(f"📊 Analyzing {len(false_positives)} false positives from {len(all_flags)} total flags")
 

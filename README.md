@@ -12,7 +12,7 @@ This layer sits downstream of the Data Unification Layer. It ingests canonicaliz
 
 ## Where Results Live
 
-In production, flags and workflow state are written to the **`ergonosis.auditing`** catalog on the Databricks workspace in real time. In demo/dev mode, flags are collected in-memory and surfaced via the demo JSON output or the benchmark test harness.
+In production, flags and workflow state are written to the **`ergonosis.auditing`** catalog on the Databricks workspace in real time. Local non-demo runs read `unification.*` and write `auditing.*` on Docker Postgres (`ergonosis` at `localhost:5434`). The CSV demo still collects flags in-memory and surfaces them via the demo JSON output or the benchmark test harness.
 
 ### Audit tables
 
@@ -123,11 +123,16 @@ pip install -r requirements.txt
 cp .env.example .env  # fill in ANTHROPIC_API_KEY, or use demo mode below
 ```
 
-The unification repo must be installed as a sibling. For local dev, clone it alongside:
+Local Postgres runs need Python 3.14 (Data-Unification-Layer requirement). This repo keeps a 3.14 environment in `.venv`. Also keep the sibling unification repo:
 
 ```bash
-git clone https://github.com/dylancc5/Data-Unification-Layer ../ergonosis_unification
-pip install -e ../ergonosis_unification
+git clone https://github.com/Ergonosis/Data-Unification-Layer ../Data-Unification-Layer
+```
+
+After unification has written rows to local `ergonosis`, run:
+
+```bash
+.venv\Scripts\python.exe -m src.main
 ```
 
 The Dockerfile handles this automatically for GCP builds.
@@ -168,8 +173,8 @@ Runs the full pipeline across all four datasets and prints a confusion matrix (T
 ### Run types
 
 | Type         | Behaviour                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------ |
 | `demo`       | Local CSV fixtures, in-memory state, no credentials required                               |
+| `local`      | Reads `unification.*` from Postgres `ergonosis`, writes flags/state to `auditing.*`         |
 | `production` | Reads from Databricks via UQI, writes flags/state to `ergonosis.auditing`, requires all GCP secrets set |
 
 ---

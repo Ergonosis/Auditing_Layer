@@ -29,6 +29,32 @@ def test_missing_env_var_raises_in_production(missing_var):
             _main_mod.main()
 
 
+LOCAL_REQUIRED_VARS = [
+    "ANTHROPIC_API_KEY",
+    "AUDITING_DATABASE_URL",
+    "AUDITING_ORGANIZATION_ID",
+    "UNIFICATION_DATABASE_URL",
+    "UNIFICATION_ORGANIZATION_ID",
+    "UNIFICATION_USER_EMAIL",
+]
+
+
+@pytest.mark.parametrize("missing_var", LOCAL_REQUIRED_VARS)
+def test_missing_env_var_raises_for_local_postgres(missing_var, monkeypatch):
+    """Each missing local Postgres env var raises RuntimeError outside production."""
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("STATE_BACKEND", "postgres")
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    for var in LOCAL_REQUIRED_VARS:
+        monkeypatch.setenv(var, "dummy")
+    monkeypatch.delenv(missing_var, raising=False)
+
+    import src.main as _main_mod
+    with patch("src.main.AuditOrchestrator"):
+        with pytest.raises(RuntimeError, match=missing_var):
+            _main_mod.main()
+
+
 def test_all_vars_present_does_not_raise():
     """When all required vars are set in production mode, no RuntimeError is raised."""
     def fake_getenv(key, default=None):
